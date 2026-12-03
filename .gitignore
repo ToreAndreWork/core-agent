@@ -3,3 +3,6 @@ __pycache__/
 .env
 /var/
 *.sqlite3*
+node_modules/
+.next/
+.env.local

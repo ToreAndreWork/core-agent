@@ -1,6 +1,6 @@
 # core-agent
 
-A Python backend that wakes on a timer, claims queued tasks, and stores each job's steps and output in SQLite. The first job, `content-creator`, produces **drafts**, not published posts. There is no frontend or social media account integration.
+A Python backend that wakes on a timer, claims queued tasks, and stores each job's steps and output in SQLite. A read-only Next.js dashboard shows running jobs, live activity, and completed content-creator drafts. It does not publish to social media.
 
 ## Run locally
 
@@ -40,6 +40,23 @@ curl -sS -H "Authorization: ${auth}" http://localhost:8000/tasks/1  # use the re
 
 The detail response includes `status` (`queued`, `running`, `completed`, or `failed`), ordered `steps`, and either a `result` or an `error` when finished. `result.posts` contains one draft per requested platform with `platform`, `caption`, `location_id`, `source`, and an optional `image` object (`id`, `description`, `url`, `source`). No suitable location yields an empty list rather than an invented location. A failed task retains already recorded steps.
 
+### Follow a running job
+
+`GET /tasks?status=running` lists active tasks. `GET /events` returns the latest 50 lifecycle events, oldest first. Poll `GET /events?after=123` with the last seen event ID for the next page; `limit` accepts 1–100. Each event identifies the task, job type, status, timestamp, and (for finished steps) step name. Read `/tasks/{id}` for the actual step outputs. Events are recorded from the time of upgrade; older completed tasks remain available in history.
+
+### Run the dashboard
+
+With the backend running, use Node 22 in a second shell. Set `AGENT_API_TOKEN` to the same value as the backend and `DASHBOARD_PASSWORD` to a separate strong password. Then run:
+
+```sh
+cd frontend
+npm ci
+export AGENT_API_URL=http://127.0.0.1:8000
+npm run dev
+```
+
+Open `http://localhost:3000` and sign in with username `agent` and your dashboard password. The dashboard polls the event API; open **Content creator** to browse completed tasks and preview their posts. The Next.js server makes authenticated, read-only requests to the backend. Do not prefix any credentials with `NEXT_PUBLIC_`.
+
 ## How a job runs
 
 The worker processes at most `BATCH_SIZE` tasks in submission order, then waits `WAKE_INTERVAL_SECONDS` before checking again. Each job is a callable with its own tools and instructions. Content creation uses four fixed steps; the model chooses the search terms and content, not executable tools:
@@ -56,6 +73,8 @@ To add a job, put its handler under `jobs/` and register its handler and paramet
 Choose the **Dockerfile** build pack and container port **8000**. Configure `AGENT_API_TOKEN`, `LLM_ENDPOINT`, `LLM_MODEL`, and optionally `LLM_API_KEY` as runtime variables. Keep the API token server-side; do not embed it in frontend JavaScript. Enable HTTPS on the public domain. The unauthenticated health check is `GET /health`; it checks the worker thread, not the LLM provider.
 
 Mount persistent storage at **`/app/var`**, writable by container UID `10001`. Use **one running instance per database** and stop the previous instance before starting its replacement. On startup, queued tasks remain queued and previously running tasks are marked failed, not replayed. Resubmit an interrupted task explicitly if appropriate.
+
+For the optional dashboard, create a second Coolify resource from the same repository with base directory `/frontend`, its Dockerfile, and port **3000**. Set `AGENT_API_URL` to the backend's reachable origin (not `localhost` across containers), plus the two dashboard runtime secrets described above. Use HTTPS for the dashboard's domain: it uses HTTP Basic authentication. The frontend does not mount the SQLite volume.
 
 | Optional variable | Default | Purpose |
 | --- | --- | --- |
