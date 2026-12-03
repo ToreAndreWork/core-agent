@@ -1,0 +1,116 @@
+import threading
+import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from core_agent.queue import Store, Worker
+
+
+class OnePoll(threading.Event):
+    """Stop after one scheduling interval, without sleeping in tests."""
+
+    def wait(self, timeout=None):
+        self.interval = timeout
+        self.set()
+        return True
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(__file__).with_name(f"queue-{uuid.uuid4()}.sqlite3")
+        self.addCleanup(self.path.unlink, missing_ok=True)
+        self.store = self.open_store()
+
+    def open_store(self):
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        return store
+
+    def enqueue(self, job_type="write"):
+        return self.store.enqueue(job_type, "a prompt", {"count": 2}, ["α", False])
+
+    def test_summaries_and_detail(self):
+        first, second, third = self.enqueue(), self.enqueue("edit"), self.enqueue()
+        self.assertIsNone(self.store.get(0))
+        task = self.store.get(first)
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["data"], ["α", False])
+        self.assertEqual(task["parameters"], {"count": 2})
+        self.assertEqual(task["steps"], [])
+        self.assertIsNone(task["result"])
+        self.assertEqual([r["id"] for r in self.store.list_tasks()], [third, second, first])
+        page = self.store.list_tasks(job_type="write", status="queued", limit=1, offset=1)
+        self.assertEqual([r["id"] for r in page], [first])
+        self.assertNotIn("steps", page[0])
+        self.assertEqual(self.store.list_tasks(status="completed"), [])
+
+    def test_batch_is_fifo_failures_isolated_and_outputs_durable(self):
+        failed, unknown, invalid, good, later = (
+            self.enqueue(t) for t in ("fail", "missing", "invalid", "write", "write")
+        )
+        observer = self.open_store()
+        seen = []
+
+        def fail(task, record):
+            record("partial", [1])
+            raise RuntimeError("provider unavailable")
+
+        def write(task, record):
+            seen.append(task["id"])
+            record("draft", {"text": "α"})
+            current = observer.get(task["id"])
+            self.assertEqual(current["status"], "running")
+            self.assertEqual(current["steps"][0]["result"], {"text": "α"})
+            record("review", True)
+            return {"body": ["α"]}
+
+        event = OnePoll()
+        Worker(self.store, {"fail": fail, "invalid": lambda *_: object(), "write": write},
+               interval=3, batch_size=4).run(event)
+        self.assertEqual(event.interval, 3)
+        self.assertEqual(seen, [good])
+        self.assertEqual(observer.get(later)["status"], "queued")
+        for id, diagnostic in [(failed, "RuntimeError: provider unavailable"),
+                               (unknown, "missing"), (invalid, "TypeError")]:
+            task = observer.get(id)
+            self.assertEqual(task["status"], "failed")
+            self.assertIn(diagnostic, task["error"])
+            self.assertIsNone(task["result"])
+        self.assertEqual(observer.get(failed)["steps"][0]["result"], [1])
+        task = observer.get(good)
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["result"], {"body": ["α"]})
+        self.assertEqual([step["name"] for step in task["steps"]], ["draft", "review"])
+
+    def test_restart_marks_interrupted_failed_without_replaying(self):
+        interrupted, queued = self.enqueue(), self.enqueue()
+        self.assertEqual(self.store._claim()["id"], interrupted)
+        self.store._step(interrupted, "draft", "saved")
+        recovered = self.open_store()
+        Worker(recovered, {"write": lambda task, _: task["id"]}, 1, 5).run(OnePoll())
+        old = recovered.get(interrupted)
+        self.assertEqual(old["status"], "failed")
+        self.assertIn("interrupted", old["error"])
+        self.assertEqual(old["steps"][0]["result"], "saved")
+        self.assertEqual(recovered.get(queued)["result"], queued)
+
+    def test_claim_is_atomic_across_connections(self):
+        id = self.enqueue()
+        stores = [self.store, self.open_store()]
+        barrier = threading.Barrier(len(stores))
+
+        def claim(store):
+            barrier.wait(timeout=5)
+            return store._claim()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(claim, stores))
+        self.assertEqual([task["id"] for task in results if task is not None], [id])
+
+    def test_stop_does_not_claim_another_task(self):
+        first, second = self.enqueue(), self.enqueue()
+        stop = threading.Event()
+        Worker(self.store, {"write": lambda *_: stop.set()}, 60, 2).run(stop)
+        self.assertEqual(self.store.get(first)["status"], "completed")
+        self.assertEqual(self.store.get(second)["status"], "queued")

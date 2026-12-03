@@ -1,0 +1,54 @@
+import io
+import json
+import unittest
+from unittest.mock import Mock
+
+from core_agent.api import application
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Mock()
+        self.token = "local-test"
+        self.app = application(self.store, {"content-creator": lambda params: None},
+                               self.token, lambda: True)
+
+    def request(self, method, path, body=b"", authenticated=True, query=""):
+        env = {"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query,
+               "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(body)),
+               "wsgi.input": io.BytesIO(body)}
+        if authenticated:
+            env["HTTP_AUTHORIZATION"] = "Bearer " + self.token
+        response = Mock()
+        result = json.loads(b"".join(self.app(env, response)))
+        return int(response.call_args.args[0][:3]), result
+
+    def test_only_health_is_public(self):
+        self.assertEqual(self.request("GET", "/health", authenticated=False)[0], 200)
+        self.assertEqual(self.request("GET", "/tasks", authenticated=False)[0], 401)
+
+    def test_submit_with_data_and_defaults(self):
+        self.store.enqueue.return_value = 7
+        response = self.request("POST", "/tasks", json.dumps({
+            "job_type": "content-creator", "prompt": "Public beaches", "data": ["summer"],
+        }).encode())
+        self.assertEqual(response, (202, {"id": 7}))
+        self.store.enqueue.assert_called_once_with("content-creator", "Public beaches", {}, ["summer"])
+
+    def test_bad_requests_do_not_enqueue(self):
+        for body in (b"{", b'{"job_type":"other","prompt":"hi"}',
+                     b'{"job_type":"content-creator","prompt":"\\ud800"}',
+                     b'{"job_type":"content-creator","prompt":"ok","data":NaN}'):
+            self.assertEqual(self.request("POST", "/tasks", body)[0], 400)
+        self.store.enqueue.assert_not_called()
+
+    def test_filtered_history_and_detail(self):
+        self.store.list_tasks.return_value = [{"id": 7}]
+        response = self.request("GET", "/tasks", query="job_type=content-creator&status=completed")
+        self.assertEqual(response, (200, {"tasks": [{"id": 7}]}))
+        self.store.list_tasks.assert_called_once_with(job_type="content-creator", status="completed",
+                                                      limit=50, offset=0)
+        self.store.get.return_value = {"id": 7, "steps": [], "result": None}
+        self.assertEqual(self.request("GET", "/tasks/7"), (200, self.store.get.return_value))
+        self.store.get.return_value = None
+        self.assertEqual(self.request("GET", "/tasks/7")[0], 404)
