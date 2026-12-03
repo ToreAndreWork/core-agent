@@ -1,3 +1,4 @@
+import sqlite3
 import threading
 import unittest
 import uuid
@@ -78,6 +79,11 @@ class QueueTests(unittest.TestCase):
             self.assertIn(diagnostic, task["error"])
             self.assertIsNone(task["result"])
         self.assertEqual(observer.get(failed)["steps"][0]["result"], [1])
+        failure_events = [e for e in observer.list_events() if e["task_id"] == failed]
+        self.assertEqual([(e["status"], e["step"]) for e in failure_events], [
+            ("queued", None), ("running", None), ("running", "partial"), ("failed", None),
+        ])
+        self.assertNotIn("provider unavailable", str(failure_events))
         task = observer.get(good)
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["result"], {"body": ["α"]})
@@ -94,6 +100,28 @@ class QueueTests(unittest.TestCase):
         self.assertIn("interrupted", old["error"])
         self.assertEqual(old["steps"][0]["result"], "saved")
         self.assertEqual(recovered.get(queued)["result"], queued)
+        recovered._recover()
+        events = recovered.list_events()
+        self.assertEqual([(e["status"], e["step"]) for e in events if e["task_id"] == interrupted],
+                         [("queued", None), ("running", None), ("running", "draft"), ("failed", None)])
+
+    def test_event_failure_rolls_back_task_and_step_writes(self):
+        task = self.enqueue()
+        self.store._claim()
+        before = self.store.list_events()
+        self.store._db.execute("""
+            CREATE TRIGGER reject_event BEFORE INSERT ON events
+            BEGIN SELECT RAISE(ABORT, 'reject event'); END
+        """)
+        for write in (self.enqueue, lambda: self.store._step(task, "draft", "text"),
+                      lambda: self.store._finish(task, result="done"), self.store._recover):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "reject event"):
+                write()
+        observer = self.open_store()
+        self.assertEqual(len(observer.list_tasks()), 1)
+        detail = observer.get(task)
+        self.assertEqual((detail["status"], detail["steps"], detail["result"]), ("running", [], None))
+        self.assertEqual(observer.list_events(), before)
 
     def test_claim_is_atomic_across_connections(self):
         id = self.enqueue()

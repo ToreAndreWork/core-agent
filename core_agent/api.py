@@ -1,4 +1,4 @@
-"""JSON API for submitting tasks and reading their recorded steps and results."""
+"""JSON API for submitting tasks and reading their events, steps and results."""
 
 import hmac
 import json
@@ -48,6 +48,17 @@ def application(store, validators, token, worker_alive):
                 return 400, {"error": str(exc)}
             task_id = store.enqueue(kind, prompt.strip(), params, task.get("data"))
             return 202, {"id": task_id}
+        if path == "/events" and method == "GET":
+            try:
+                query = parse_qs(env.get("QUERY_STRING", ""), keep_blank_values=True,
+                                 max_num_fields=2)
+                after = int(query["after"][0]) if "after" in query else None
+                limit = int(query.get("limit", ["50"])[0])
+                if not 1 <= limit <= 100 or (after is not None and not 0 <= after < 2**63):
+                    raise ValueError
+            except ValueError:
+                return 400, {"error": "Invalid pagination or query"}
+            return 200, {"events": store.list_events(after=after, limit=limit)}
         if path == "/tasks" and method == "GET":
             try:
                 query = parse_qs(env.get("QUERY_STRING", ""), max_num_fields=4)

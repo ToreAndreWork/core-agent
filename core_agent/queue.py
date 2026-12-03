@@ -47,6 +47,30 @@ class Store:
                 created_at TEXT NOT NULL DEFAULT ({_NOW})
             );
             CREATE INDEX IF NOT EXISTS steps_by_task ON steps(task_id, id);
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY,
+                task_id INTEGER NOT NULL REFERENCES tasks(id),
+                job_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                step TEXT,
+                created_at TEXT NOT NULL DEFAULT ({_NOW})
+            );
+            CREATE TRIGGER IF NOT EXISTS task_created_event AFTER INSERT ON tasks
+            BEGIN
+                INSERT INTO events(task_id,job_type,status)
+                VALUES(NEW.id,NEW.job_type,NEW.status);
+            END;
+            CREATE TRIGGER IF NOT EXISTS task_status_event AFTER UPDATE OF status ON tasks
+            WHEN OLD.status != NEW.status
+            BEGIN
+                INSERT INTO events(task_id,job_type,status)
+                VALUES(NEW.id,NEW.job_type,NEW.status);
+            END;
+            CREATE TRIGGER IF NOT EXISTS step_event AFTER INSERT ON steps
+            BEGIN
+                INSERT INTO events(task_id,job_type,status,step)
+                SELECT id,job_type,status,NEW.name FROM tasks WHERE id=NEW.task_id;
+            END;
         """)
 
     def close(self):
@@ -94,6 +118,18 @@ class Store:
             return [dict(row) for row in self._db.execute(
                 f"SELECT {_SUMMARY} FROM tasks{where} ORDER BY id DESC LIMIT ? OFFSET ?",
                 (*filters.values(), limit, offset),
+            )]
+
+    def list_events(self, after=None, limit=50):
+        fields = "id, task_id, job_type, status, step, created_at"
+        with self._lock:
+            if after is None:
+                latest = self._db.execute(
+                    f"SELECT {fields} FROM events ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+                return [dict(row) for row in reversed(latest)]
+            return [dict(row) for row in self._db.execute(
+                f"SELECT {fields} FROM events WHERE id>? ORDER BY id LIMIT ?", (after, limit)
             )]
 
     def _recover(self):

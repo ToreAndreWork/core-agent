@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 from core_agent.api import application
+from core_agent.queue import Store
 
 
 class ApiTests(unittest.TestCase):
@@ -26,6 +27,39 @@ class ApiTests(unittest.TestCase):
     def test_only_health_is_public(self):
         self.assertEqual(self.request("GET", "/health", authenticated=False)[0], 200)
         self.assertEqual(self.request("GET", "/tasks", authenticated=False)[0], 401)
+        self.assertEqual(self.request("GET", "/events", authenticated=False)[0], 401)
+
+    def test_event_feed_snapshot_and_cursor(self):
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        self.app = application(store, {}, self.token, lambda: True)
+        self.assertEqual(self.request("GET", "/events"), (200, {"events": []}))
+        task = store.enqueue("write", "private prompt", {"private": True}, "private data")
+        store._claim()
+        store._step(task, "draft", "private draft")
+        store._finish(task, result="private result")
+        code, body = self.request("GET", "/events")
+        self.assertEqual(code, 200)
+        events = body["events"]
+        self.assertEqual([(e["status"], e["step"]) for e in events], [
+            ("queued", None), ("running", None), ("running", "draft"), ("completed", None),
+        ])
+        ids = [e["id"] for e in events]
+        self.assertEqual(ids, sorted(set(ids)))
+        for event in events:
+            self.assertEqual(set(event), {"id", "task_id", "job_type", "status", "step", "created_at"})
+            self.assertEqual((event["task_id"], event["job_type"]), (task, "write"))
+            self.assertTrue(event["created_at"])
+        for query, page in [("limit=2", events[-2:]), ("after=0&limit=2", events[:2]),
+                            (f"after={ids[0]}&limit=2", events[1:3]), (f"after={ids[-1]}", [])]:
+            with self.subTest(query=query):
+                self.assertEqual(self.request("GET", "/events", query=query), (200, {"events": page}))
+
+    def test_invalid_event_pagination(self):
+        for query in ("after=-1", "after=", "after=x", f"after={2**63}", "limit=0", "limit=101"):
+            with self.subTest(query=query):
+                self.assertEqual(self.request("GET", "/events", query=query)[0], 400)
+        self.store.list_events.assert_not_called()
 
     def test_submit_with_data_and_defaults(self):
         self.store.enqueue.return_value = 7
