@@ -10,9 +10,11 @@ from core_agent.queue import Store
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.store = Mock()
+        self.worker = Mock()
+        self.worker.is_alive.return_value = True
         self.token = "local-test"
         self.app = application(self.store, {"content-creator": lambda params: None},
-                               self.token, lambda: True)
+                               self.token, self.worker)
 
     def request(self, method, path, body=b"", authenticated=True, query=""):
         env = {"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query,
@@ -29,10 +31,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/tasks", authenticated=False)[0], 401)
         self.assertEqual(self.request("GET", "/events", authenticated=False)[0], 401)
 
+    def test_worker_wake(self):
+        self.assertEqual(self.request("POST", "/worker/wake", authenticated=False)[0], 401)
+        self.assertEqual(self.request("GET", "/worker/wake")[0], 404)
+        self.worker.request_wake.assert_not_called()
+        self.worker.request_wake.return_value = True
+        self.assertEqual(self.request("POST", "/worker/wake"), (202, {"status": "requested"}))
+        self.worker.request_wake.assert_called_once_with()
+        self.worker.request_wake.return_value = False
+        self.assertEqual(self.request("POST", "/worker/wake")[0], 503)
+        self.assertEqual(self.store.mock_calls, [])
+
     def test_event_feed_snapshot_and_cursor(self):
         store = Store(":memory:")
         self.addCleanup(store.close)
-        self.app = application(store, {}, self.token, lambda: True)
+        self.app = application(store, {}, self.token, self.worker)
         self.assertEqual(self.request("GET", "/events"), (200, {"events": []}))
         task = store.enqueue("write", "private prompt", {"private": True}, "private data")
         store._claim()

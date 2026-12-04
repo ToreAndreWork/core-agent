@@ -10,15 +10,19 @@ from urllib.parse import parse_qs
 MAX_BODY = 64 * 1024
 
 
-def application(store, validators, token, worker_alive):
+def application(store, validators, token, worker):
     expected = ("Bearer " + token).encode()
 
     def handle(env):
         path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
         if path == "/health" and method == "GET":
-            return (200, {"status": "ok"}) if worker_alive() else (503, {"status": "worker stopped"})
+            return (200, {"status": "ok"}) if worker.is_alive() else (503, {"status": "worker stopped"})
         if not hmac.compare_digest(env.get("HTTP_AUTHORIZATION", "").encode(), expected):
             return 401, {"error": "Authorization required"}
+        if path == "/worker/wake" and method == "POST":
+            if worker.request_wake():
+                return 202, {"status": "requested"}
+            return 503, {"status": "worker stopped"}
         if path == "/tasks" and method == "POST":
             if env.get("CONTENT_TYPE", "").split(";")[0].strip().lower() != "application/json":
                 return 415, {"error": "Expected application/json"}

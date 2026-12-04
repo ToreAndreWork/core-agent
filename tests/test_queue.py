@@ -4,17 +4,15 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from core_agent.queue import Store, Worker
 
 
-class OnePoll(threading.Event):
-    """Stop after one scheduling interval, without sleeping in tests."""
-
-    def wait(self, timeout=None):
-        self.interval = timeout
-        self.set()
-        return True
+def run_one_poll(worker):
+    with patch.object(worker._control, "wait", side_effect=lambda timeout: worker.stop()) as wait:
+        worker.run()
+    wait.assert_called_once_with(worker.interval)
 
 
 class QueueTests(unittest.TestCase):
@@ -66,10 +64,8 @@ class QueueTests(unittest.TestCase):
             record("review", True)
             return {"body": ["α"]}
 
-        event = OnePoll()
-        Worker(self.store, {"fail": fail, "invalid": lambda *_: object(), "write": write},
-               interval=3, batch_size=4).run(event)
-        self.assertEqual(event.interval, 3)
+        run_one_poll(Worker(self.store, {"fail": fail, "invalid": lambda *_: object(), "write": write},
+                            interval=3, batch_size=4))
         self.assertEqual(seen, [good])
         self.assertEqual(observer.get(later)["status"], "queued")
         for id, diagnostic in [(failed, "RuntimeError: provider unavailable"),
@@ -94,7 +90,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.store._claim()["id"], interrupted)
         self.store._step(interrupted, "draft", "saved")
         recovered = self.open_store()
-        Worker(recovered, {"write": lambda task, _: task["id"]}, 1, 5).run(OnePoll())
+        run_one_poll(Worker(recovered, {"write": lambda task, _: task["id"]}, 1, 5))
         old = recovered.get(interrupted)
         self.assertEqual(old["status"], "failed")
         self.assertIn("interrupted", old["error"])
@@ -138,7 +134,46 @@ class QueueTests(unittest.TestCase):
 
     def test_stop_does_not_claim_another_task(self):
         first, second = self.enqueue(), self.enqueue()
-        stop = threading.Event()
-        Worker(self.store, {"write": lambda *_: stop.set()}, 60, 2).run(stop)
+        worker = Worker(self.store, {"write": lambda *_: worker.stop()}, 60, 2)
+        worker.run()
         self.assertEqual(self.store.get(first)["status"], "completed")
         self.assertEqual(self.store.get(second)["status"], "queued")
+
+    def test_idle_wake_and_coalesced_followup_batch(self):
+        idle, started, release = (threading.Event() for _ in range(3))
+        seen = []
+
+        def write(task, record):
+            seen.append((task["id"], threading.current_thread()))
+            if len(seen) == 1:
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError("test did not release first task")
+
+        worker = Worker(self.store, {"write": write}, interval=3600, batch_size=1)
+        wait = worker._control.wait
+
+        def signal_idle(timeout):
+            idle.set()
+            return wait(timeout)
+
+        with patch.object(worker._control, "wait", side_effect=signal_idle):
+            worker.start()
+            try:
+                self.assertTrue(idle.wait(5))
+                idle.clear()
+                first, second, later = (self.enqueue() for _ in range(3))
+                self.assertTrue(worker.request_wake())
+                self.assertTrue(started.wait(5))
+                for _ in range(10):
+                    self.assertTrue(worker.request_wake())
+                release.set()
+                self.assertTrue(idle.wait(5))
+                self.assertEqual(seen, [(first, worker), (second, worker)])
+                self.assertEqual(self.store.get(later)["status"], "queued")
+            finally:
+                worker.stop()
+                release.set()
+                worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(worker.request_wake())

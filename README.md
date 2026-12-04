@@ -1,6 +1,6 @@
 # core-agent
 
-A Python backend that wakes on a timer, claims queued tasks, and stores each job's steps and output in SQLite. A read-only Next.js dashboard shows running jobs, live activity, and completed content-creator drafts. It does not publish to social media.
+A Python backend that wakes on a timer or on request, claims queued tasks, and stores each job's steps and output in SQLite. The Next.js dashboard lets operators queue content-creator tasks, monitor activity, and preview completed drafts. It does not publish to social media.
 
 ## Run locally
 
@@ -86,7 +86,11 @@ export AGENT_API_URL=http://127.0.0.1:8000
 npm run dev
 ```
 
-Open `http://localhost:3000` and sign in with username `agent` and your dashboard password. The dashboard polls the event API; open **Content creator** to browse completed tasks and preview their posts. The Next.js server makes authenticated, read-only requests to the backend. Do not prefix any credentials with `NEXT_PUBLIC_`.
+Open `http://localhost:3000` and sign in with username `agent` and your dashboard password. On **Content creator**, enter a prompt, choose the draft settings, and submit the task. The confirmation shows its queue ID. Submission does not wake the worker. Completed tasks and their draft previews remain available on the same page.
+
+To process pending work before the scheduled interval, use the wake control on the dashboard. It requests a queue check from the existing worker; if a batch is already running, the next check follows that batch. The normal batch size and interval still apply. API clients can request the same check with an authenticated `POST /worker/wake`; HTTP 202 acknowledges the signal, not job completion. Follow actual progress in the activity stream.
+
+The Next.js server makes authenticated backend requests on the operator's behalf. Only give the dashboard password to users permitted to enqueue tasks and wake the worker. Do not prefix any credentials with `NEXT_PUBLIC_`.
 
 ## How a job runs
 

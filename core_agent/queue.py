@@ -172,10 +172,11 @@ class Store:
             )
 
 
-class Worker:
+class Worker(threading.Thread):
     """Run at most batch_size FIFO tasks per poll. Run only one worker per database."""
 
     def __init__(self, store, jobs, interval, batch_size):
+        super().__init__(name="queue-worker")
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError("interval must be positive and finite")
         if not isinstance(batch_size, int) or batch_size < 1:
@@ -184,6 +185,22 @@ class Worker:
         self.jobs = jobs
         self.interval = interval
         self.batch_size = batch_size
+        self._control = threading.Condition()
+        self._stopping = False
+        self._wake_pending = False
+
+    def request_wake(self):
+        with self._control:
+            if self._stopping or not self.is_alive():
+                return False
+            self._wake_pending = True
+            self._control.notify()
+            return True
+
+    def stop(self):
+        with self._control:
+            self._stopping = True
+            self._control.notify()
 
     def _execute(self, task):
         id = task["id"]
@@ -198,14 +215,17 @@ class Worker:
             diagnostic = "".join(traceback.format_exception_only(type(exc), exc)).rstrip()
             self.store._finish(id, error=diagnostic.encode("utf-8", "backslashreplace").decode())
 
-    def run(self, stop_event):
+    def run(self):
         self.store._recover()
-        while not stop_event.is_set():
+        while True:
             for _ in range(self.batch_size):
-                if stop_event.is_set():
-                    return
-                task = self.store._claim()
+                with self._control:
+                    if self._stopping:
+                        return
+                    task = self.store._claim()
                 if task is None:
                     break
                 self._execute(task)
-            stop_event.wait(self.interval)
+            with self._control:
+                self._control.wait_for(lambda: self._stopping or self._wake_pending, self.interval)
+                self._wake_pending = False

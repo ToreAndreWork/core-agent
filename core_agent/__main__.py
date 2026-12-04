@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-from threading import Event, Thread
 from urllib.parse import urlsplit
 
 from waitress import serve
@@ -40,15 +39,15 @@ def main():
     jobs = {"content-creator": content_creator.make_job(llm, catalog)}
     validators = {"content-creator": content_creator.validate_parameters}
     worker = Worker(store, jobs, positive_int("WAKE_INTERVAL_SECONDS", 60), positive_int("BATCH_SIZE", 5))
-    stop = Event()
-    thread = Thread(target=worker.run, args=(stop,), name="queue-worker", daemon=True)
     port = positive_int("PORT", 8000)
-    thread.start()
+    worker.start()
     try:
-        serve(application(store, validators, token, thread.is_alive), host="0.0.0.0", port=port,
+        serve(application(store, validators, token, worker), host="0.0.0.0", port=port,
               max_request_body_size=MAX_BODY)
     finally:
-        stop.set()
+        worker.stop()
+        worker.join()
+        store.close()
 
 
 if __name__ == "__main__":

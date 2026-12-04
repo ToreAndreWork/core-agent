@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Intro, Notice, Time, readJson } from "../../ui";
 import Preview from "./preview";
+import TaskForm from "./task-form";
 
 const SIZE = 8;
 
@@ -44,7 +45,8 @@ export default function ContentCreator() {
   const active = entries.find(t => t.id === selected) || entries[0];
   function move(delta) { setSelected(null); setPage(n => n + delta); }
   return <>
-    <Intro kicker="Workspace / Job archive" title="Content creator">Browse completed runs and inspect the drafts, media, and sources behind each post.</Intro>
+    <Intro kicker="Workspace / Jobs" title="Content creator">Queue a new task or browse the drafts, media, and sources from completed runs.</Intro>
+    <TaskForm />
     <div className="archive"><section className="panel"><div className="panel-head"><div><p className="eyebrow">Archive</p><h2>Run history</h2></div></div>
       {!response ? <Notice>Loading history…</Notice> : !Array.isArray(tasks) ? <Failure name="history" retry={retry} />
         : entries.length ? <ul className="history">{entries.map(t => <li key={t.id}><button aria-pressed={t.id === active.id} onClick={() => setSelected(t.id)}>

@@ -4,6 +4,18 @@ export async function readJson(path, signal) {
   return response.json();
 }
 
+export async function postJson(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Dashboard-Action": "1" },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(typeof result?.error === "string" && result.error
+    ? result.error : `Request failed (${response.status}).`);
+  return result;
+}
+
 export function Time({ value }) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return <span>Time unavailable</span>;
