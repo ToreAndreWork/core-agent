@@ -13,6 +13,8 @@ from pathlib import Path
 
 
 PLATFORMS = ("instagram", "facebook")
+WORKFLOW = ["plan", "search", "evaluate", "write"]
+MAX_SEARCH_HITS = 20
 
 
 def _text(value):
@@ -48,7 +50,14 @@ def _search(locations, queries):
         if score:
             hits.append((score, location))
     hits.sort(key=lambda hit: -hit[0])
-    return [location for _, location in hits]
+    return [location for _, location in hits[:MAX_SEARCH_HITS]]
+
+
+def _model_location(location):
+    return {"id": location["id"], "name": location["name"],
+            "description": location["description"],
+            "images": [{"id": image["id"], "description": image["description"]}
+                       for image in location["images"]]}
 
 
 def _resolve_selection(choice, hits):
@@ -76,32 +85,39 @@ def make_job(llm, catalog_path):
         validate_parameters(params)
         platforms = params.get("platforms", list(PLATFORMS))
         context = {
-            "prompt": task["prompt"],
-            "parameters": {"platforms": platforms,
-                           "content_type": params.get("content_type", "informative")},
-            "data": task.get("data", {}),
+            "job_type": "content-creator",
+            "task": {"prompt": task["prompt"],
+                     "parameters": {"platforms": platforms,
+                                    "content_type": params.get("content_type", "informative")},
+                     "data": task.get("data", {})},
+            "workflow": WORKFLOW,
+            "previous_steps": [],
         }
 
-        def ask(instruction):
+        def ask(step, instruction):
+            context["current_step"] = step
             reply = llm(instruction, deepcopy(context))
             if not isinstance(reply, dict):
                 raise ValueError("LLM response must be an object")
             return reply
 
-        def finish(name, result):
-            context[name] = result
+        def finish(name, result, model_result=None):
+            context["previous_steps"].append(
+                {"step": name, "result": deepcopy(result if model_result is None else model_result)})
             record_step(name, deepcopy(result))
 
-        queries = ask('Plan keyword searches for the task. Return {"queries": ["..."]}.').get("queries")
+        queries = ask("plan", 'Plan keyword searches for the task. Return {"queries": ["..."]}. '
+                      "queries must be a nonempty array of keyword strings, not tool calls.").get("queries")
         if not isinstance(queries, list) or not queries or not all(map(_text, queries)):
             raise ValueError("plan must contain nonempty search queries")
         finish("plan", {"queries": queries})
         hits = _search(locations, queries)
-        finish("search", {"locations": hits})
+        finish("search", {"locations": hits},
+               {"locations": [_model_location(location) for location in hits]})
 
         selection = None
         if hits:
-            choice = ask(
+            choice = ask("evaluate",
                 "Evaluate the search hits against the prompt. Select the best location "
                 "and, by its description, a relevant image from that location. Return "
                 '{"location_id": "...", "image_id": "..."}; use null for no suitable image. '
@@ -109,11 +125,16 @@ def make_job(llm, catalog_path):
                 "alone is not evidence that a place meets the requested criteria."
             )
             selection = _resolve_selection(choice, hits)
-        finish("evaluate", {"selection": selection})
+        model_selection = None if selection is None else {
+            "location_id": selection["location_id"], "name": selection["name"],
+            "description": selection["description"],
+            "image_id": selection["image"]["id"] if selection["image"] else None,
+        }
+        finish("evaluate", {"selection": selection}, {"selection": model_selection})
 
         posts = []
         if selection:
-            captions = ask(
+            captions = ask("write",
                 "Write one plain-text caption per requested platform, using only the evaluated "
                 "location facts and respecting content_type. Use a short visual hook for "
                 "Instagram and conversational context for Facebook. No links, images or markup. "

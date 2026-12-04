@@ -7,7 +7,7 @@ from waitress import serve
 
 from jobs import content_creator
 from .api import MAX_BODY, application
-from .llm import chat_client
+from .llm import DEFAULT_ENDPOINT, DEFAULT_MAX_TOKENS, DEFAULT_MODEL, chat_client
 from .queue import Store, Worker
 
 
@@ -27,10 +27,12 @@ def positive_int(name, default):
 
 def main():
     token = required("AGENT_API_TOKEN")
-    endpoint = required("LLM_ENDPOINT")
+    endpoint = os.getenv("LLM_ENDPOINT") or DEFAULT_ENDPOINT
     if urlsplit(endpoint).scheme not in {"http", "https"} or not urlsplit(endpoint).hostname:
         raise SystemExit("LLM_ENDPOINT must be an HTTP(S) URL")
-    llm = chat_client(endpoint, required("LLM_MODEL"), os.getenv("LLM_API_KEY"))
+    llm = chat_client(endpoint, os.getenv("LLM_MODEL") or DEFAULT_MODEL, required("LLM_API_KEY"),
+                      max_tokens=positive_int("LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS),
+                      allow_insecure_http=os.getenv("LLM_ALLOW_INSECURE_HTTP") == "true")
     catalog = Path(os.getenv("CATALOG_PATH", Path(__file__).resolve().parents[1] / "data/locations.json"))
     database = Path(os.getenv("DATABASE_PATH", "var/agent.sqlite3"))
     database.parent.mkdir(parents=True, exist_ok=True)

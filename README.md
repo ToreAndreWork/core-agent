@@ -11,13 +11,44 @@ python -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 export AGENT_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-export LLM_ENDPOINT='https://your-provider.example/v1/chat/completions'
-export LLM_MODEL='your-model-name'
-# Set LLM_API_KEY in the environment if your endpoint requires authentication.
+# Set LLM_API_KEY to the deployment's proxy key in your environment/secret manager.
+# Set LLM_ENDPOINT to an HTTPS or loopback-tunnel URL for the proxy.
 python -m core_agent
 ```
 
-`LLM_ENDPOINT` must be the full OpenAI-compatible chat completions URL. The model must support JSON object responses. Task prompts, input data, and relevant catalog entries are sent to this endpoint. Use HTTPS for remote endpoints.
+The default endpoint is `http://88.198.0.179/proxy.php`, using `gpt-oss-20b`.
+`LLM_API_KEY` is required and sent in the `X-API-Key` header, not the `Authorization` header.
+Do not put the key in source control or browser configuration. Rotate any key exposed in a
+comment or log. The supplied HTTP endpoint transmits credentials and task data without
+encryption: configure `LLM_ENDPOINT` with an HTTPS or private-tunnel proxy URL for secure deployment.
+Remote HTTP is blocked by default. If you deliberately choose the documented public HTTP
+endpoint, set `LLM_ALLOW_INSECURE_HTTP=true` to acknowledge that the key and task data will be
+sent unencrypted. A tunnel with a loopback URL is permitted without that override.
+Redirects are rejected to prevent forwarding credentials to another endpoint.
+
+### GPT-OSS model contract and context
+
+Requests use ordinary `system`/`user` messages with plain-string content; the model server
+applies its GPT-OSS chat template (the client does not build Harmony tokens). Sampling uses
+`temperature=1.0`, `top_p=1.0`, and `top_k=0`. The client asks for exactly one JSON object
+in the prompt, without a `response_format` or schema wrapper. Only the final `message.content`
+is parsed; reasoning/debug fields are not replayed or stored as step history.
+
+Every call carries a task envelope with `job_type`, `task` (prompt, parameters, data),
+`workflow`, `current_step`, and ordered `previous_steps` entries (`step`, `result`).
+Only validated, completed outputs enter that history; no cross-task conversation is reused.
+The fixed workflow remains plan → search → evaluate → write. The search passes at most the
+20 highest-ranked locations; the model sees IDs, descriptions, and image descriptions rather
+than image URLs or embedded media. Full selected media and sources remain in stored results.
+
+The configured 128k context window includes input and completion. `LLM_MAX_TOKENS` defaults to
+8192, reserving output space for reasoning and the JSON answer. Without adding a tokenizer,
+the client conservatively bounds input by its UTF-8 byte length plus 1024 tokens for message
+framing. This intentionally rejects some inputs that would fit using an exact tokenizer.
+Oversized input fails explicitly rather than silently truncating the task or prior results.
+Malformed JSON, non-object answers, and truncated completions also fail the task with a
+persisted error; no automatic retry can duplicate a job's side effects. Prior completed steps
+remain available through the task API.
 
 ## Submit a task and read the drafts
 
@@ -70,7 +101,7 @@ To add a job, put its handler under `jobs/` and register its handler and paramet
 
 ## Deploy on Coolify
 
-Choose the **Dockerfile** build pack and container port **8000**. Configure `AGENT_API_TOKEN`, `LLM_ENDPOINT`, `LLM_MODEL`, and optionally `LLM_API_KEY` as runtime variables. Keep the API token server-side; do not embed it in frontend JavaScript. Enable HTTPS on the public domain. The unauthenticated health check is `GET /health`; it checks the worker thread, not the LLM provider.
+Choose the **Dockerfile** build pack and container port **8000**. Configure `AGENT_API_TOKEN` and `LLM_API_KEY` as runtime secrets. Optionally override the proxy URL and model using `LLM_ENDPOINT` and `LLM_MODEL`. Keep both keys server-side; do not embed them in frontend JavaScript. Enable HTTPS on the public domain. The unauthenticated health check is `GET /health`; it checks the worker thread, not the LLM provider.
 
 Mount persistent storage at **`/app/var`**, writable by container UID `10001`. Use **one running instance per database** and stop the previous instance before starting its replacement. On startup, queued tasks remain queued and previously running tasks are marked failed, not replayed. Resubmit an interrupted task explicitly if appropriate.
 
@@ -78,6 +109,10 @@ For the optional dashboard, create a second Coolify resource from the same repos
 
 | Optional variable | Default | Purpose |
 | --- | --- | --- |
+| `LLM_ENDPOINT` | `http://88.198.0.179/proxy.php` | Full proxy URL; use HTTPS/private tunnel for secure transport |
+| `LLM_MODEL` | `gpt-oss-20b` | Model served by the proxy |
+| `LLM_MAX_TOKENS` | `8192` | Completion budget, including reasoning, within the 128k window |
+| `LLM_ALLOW_INSECURE_HTTP` | unset | Set to `true` only to explicitly permit unencrypted remote HTTP |
 | `WAKE_INTERVAL_SECONDS` | `60` | Wait between batches |
 | `BATCH_SIZE` | `5` | Maximum tasks processed per wake-up |
 | `PORT` | `8000` | HTTP listen port |
