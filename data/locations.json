@@ -1,0 +1,47 @@
+{
+  "locations": [
+    {
+      "id": "eiffel-tower",
+      "name": "Eiffel Tower",
+      "description": "The Eiffel Tower is an iron landmark in Paris, France.",
+      "source": "https://www.toureiffel.paris/en/the-monument",
+      "images": [
+        {
+          "id": "tower-view",
+          "description": "A view of the Eiffel Tower showing its iron framework.",
+          "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Tour_Eiffel_Wikimedia_Commons.jpg",
+          "source": "https://commons.wikimedia.org/wiki/File:Tour_Eiffel_Wikimedia_Commons.jpg"
+        }
+      ]
+    },
+    {
+      "id": "taj-mahal",
+      "name": "Taj Mahal",
+      "description": "The Taj Mahal is a white marble mausoleum in Agra, India.",
+      "source": "https://whc.unesco.org/en/list/252/",
+      "images": [
+        {
+          "id": "mausoleum-view",
+          "description": "A frontal view of the white marble mausoleum and its minarets.",
+          "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Taj_Mahal,_Agra,_India_edit3.jpg",
+          "source": "https://commons.wikimedia.org/wiki/File:Taj_Mahal,_Agra,_India_edit3.jpg"
+        }
+      ]
+    },
+    {
+      "id": "shell-cove",
+      "name": "Shell Cove Public Beach",
+      "keywords": ["beach", "beaches", "public beaches"],
+      "description": "Shell Cove is a fictional public beach with a sandy shoreline, a boardwalk and picnic tables.",
+      "source": "data/locations.json#/locations/2",
+      "images": [
+        {
+          "id": "shoreline-illustration",
+          "description": "An original illustration of blue water and a sandy shoreline, not a photograph.",
+          "url": "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20100%2060'%3E%3Crect%20width='100'%20height='60'%20fill='skyblue'/%3E%3Cpath%20d='M0%2030H100V60H0Z'%20fill='teal'/%3E%3Cpath%20d='M0%2050Q60%2030%20100%2045V60H0Z'%20fill='wheat'/%3E%3C/svg%3E",
+          "source": "data/locations.json#/locations/2/images/0"
+        }
+      ]
+    }
+  ]
+}

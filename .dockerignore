@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!core_agent/
+!jobs/
+!data/
+**/__pycache__/

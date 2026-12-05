@@ -1,0 +1,38 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN:?Set AGENT_API_TOKEN in .env}
+      LLM_ENDPOINT: ${LLM_ENDPOINT:?Set LLM_ENDPOINT in .env}
+      LLM_MODEL: ${LLM_MODEL:?Set LLM_MODEL in .env}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      PORT: 8000
+      WAKE_INTERVAL_SECONDS: ${WAKE_INTERVAL_SECONDS:-60}
+      BATCH_SIZE: ${BATCH_SIZE:-5}
+      DATABASE_PATH: /app/var/agent.sqlite3
+      CATALOG_PATH: /app/data/locations.json
+    ports:
+      - "8000:8000"
+    volumes:
+      - agent-var:/app/var
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    environment:
+      AGENT_API_URL: http://backend:8000
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN:?Set AGENT_API_TOKEN in .env}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?Set DASHBOARD_PASSWORD in .env}
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  agent-var:
